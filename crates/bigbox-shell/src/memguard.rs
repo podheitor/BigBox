@@ -14,11 +14,16 @@
 //! webview was created or reloaded just before the process started, and
 //! recycles (terminate + reload) a hidden service whose process exceeds
 //! [`PROCESS_LIMIT_BYTES`], at most once per [`RECYCLE_COOLDOWN`]. The visible
-//! service is never touched. A process WebKit spawns later on its own (e.g.
-//! a process swap on navigation) has no spawn mark; it is attributed through
+//! service is left alone unless it passes [`VISIBLE_LIMIT_BYTES`] while the
+//! window has been out of focus for [`BLUR_BEFORE_VISIBLE_RECYCLE`], so a view
+//! left open for days cannot leak forever. A process WebKit spawns later on
+//! its own (e.g. a process swap on navigation) has no spawn mark; it is attributed through
 //! the `sessions/<id>` cache it maps when that shows up, and otherwise only
 //! logged once when over the limit. A hidden service whose process is older
 //! than [`MAX_PROCESS_AGE`] is recycled too, whatever its size.
+//!
+//! Size includes GTT: GPU buffers in host RAM, a large share of a leaking
+//! process that neither VmRSS nor VmSwap report.
 
 use std::time::{Duration, Instant};
 
@@ -26,9 +31,15 @@ use tauri::{AppHandle, Manager};
 
 use crate::commands::AppState;
 
-/// Resident + swapped size above which a hidden service is recycled.
+/// Resident + swapped + GTT size above which a hidden service is recycled.
 /// Gmail alone sits around 1.2 GB right after loading, so stay above that.
 pub const PROCESS_LIMIT_BYTES: u64 = 1536 * 1024 * 1024;
+
+/// Size above which even the visible service is recycled, once unfocused.
+pub const VISIBLE_LIMIT_BYTES: u64 = 3 * 1024 * 1024 * 1024;
+
+/// How long the window must be out of focus before recycling the visible service.
+const BLUR_BEFORE_VISIBLE_RECYCLE: Duration = Duration::from_secs(10 * 60);
 
 /// Minimum time between two recycles of the same service.
 const RECYCLE_COOLDOWN: Duration = Duration::from_secs(6 * 60 * 60);
@@ -58,7 +69,7 @@ pub struct WebProcess {
     pub pid: u32,
     /// Start time in seconds since boot.
     pub started_at: f64,
-    /// VmRSS + VmSwap in bytes.
+    /// VmRSS + VmSwap + GTT in bytes.
     pub bytes: u64,
 }
 
@@ -67,6 +78,11 @@ pub fn note_spawn(state: &AppState, label: &str) {
     if let Some(now) = uptime_secs() {
         state.spawn_marks.lock().unwrap().push((label.to_string(), now));
     }
+}
+
+/// Record a focus change of the main window.
+pub fn note_window_focus(state: &AppState, focused: bool) {
+    *state.window_blurred_at.lock().unwrap() = (!focused).then(Instant::now);
 }
 
 /// Spawn the background memory guard.
@@ -184,8 +200,9 @@ fn closest_mark(marks: &[(String, f64)], started_at: f64) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-/// The largest hidden, idle, attributed service that is over the limit or
-/// whose process is older than [`MAX_PROCESS_AGE`] (`uptime` in seconds).
+/// The largest attributed service due for a recycle (`uptime` in seconds):
+/// see [`needs_recycle`] for hidden ones, [`visible_needs_recycle`] for the
+/// active one.
 fn pick_recycle_target(
     state: &AppState,
     procs: &[WebProcess],
@@ -193,6 +210,7 @@ fn pick_recycle_target(
     uptime: f64,
 ) -> Option<(String, WebProcess)> {
     let active = state.active_view.lock().unwrap().clone();
+    let blurred = state.window_blurred_at.lock().unwrap().map(|t| now.duration_since(t));
     let hibernated = state.hibernated.lock().unwrap();
     let last_used = state.last_used.lock().unwrap();
     let recycled_at = state.recycled_at.lock().unwrap();
@@ -202,10 +220,16 @@ fn pick_recycle_target(
         recycled_at.get(l).is_none_or(|t| now.duration_since(*t) >= RECYCLE_COOLDOWN)
     };
     pids.iter()
-        .filter(|(l, _)| active.as_deref() != Some(l.as_str()) && !hibernated.contains(*l))
+        .filter(|(l, _)| !hibernated.contains(*l))
         .filter(|(l, _)| cooled(l))
         .filter_map(|(l, pid)| procs.iter().find(|p| p.pid == *pid).map(|p| (l.clone(), p.clone())))
-        .filter(|(l, p)| needs_recycle(p, idle_for(l), uptime))
+        .filter(|(l, p)| {
+            if active.as_deref() == Some(l.as_str()) {
+                visible_needs_recycle(p, blurred)
+            } else {
+                needs_recycle(p, idle_for(l), uptime)
+            }
+        })
         .max_by_key(|(_, p)| p.bytes)
 }
 
@@ -215,6 +239,11 @@ fn needs_recycle(proc: &WebProcess, idle: Duration, uptime: f64) -> bool {
     let age = Duration::from_secs_f64((uptime - proc.started_at).max(0.0));
     (proc.bytes > PROCESS_LIMIT_BYTES && idle >= IDLE_BEFORE_RECYCLE)
         || (age >= MAX_PROCESS_AGE && idle >= IDLE_BEFORE_AGE_RECYCLE)
+}
+
+/// Very large while the user has been away from the window for a while.
+fn visible_needs_recycle(proc: &WebProcess, blurred: Option<Duration>) -> bool {
+    proc.bytes > VISIBLE_LIMIT_BYTES && blurred.is_some_and(|b| b >= BLUR_BEFORE_VISIBLE_RECYCLE)
 }
 
 /// WebKitWebProcess children of `parent`, read from `/proc`.
@@ -236,7 +265,7 @@ fn read_web_process(pid: u32, parent: u32) -> Option<WebProcess> {
     Some(WebProcess {
         pid,
         started_at: start_ticks as f64 / CLOCK_TICKS_PER_SEC,
-        bytes: parse_status_bytes(&status),
+        bytes: parse_status_bytes(&status) + gpu_gtt_bytes(pid),
     })
 }
 
@@ -260,6 +289,38 @@ fn parse_status_bytes(status: &str) -> u64 {
             .unwrap_or(0)
     };
     (kb("VmRSS:") + kb("VmSwap:")) * 1024
+}
+
+/// Host RAM `pid` holds as GPU buffers. One DRM client shows up on several file
+/// descriptors, so each client id counts once.
+fn gpu_gtt_bytes(pid: u32) -> u64 {
+    let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fdinfo")) else { return 0 };
+    let mut clients = std::collections::HashMap::new();
+    for fd in fds.flatten() {
+        let Ok(body) = std::fs::read_to_string(fd.path()) else { continue };
+        if let Some((client, bytes)) = parse_gtt_fdinfo(&body) {
+            clients.insert(client, bytes);
+        }
+    }
+    clients.values().sum()
+}
+
+/// `(client id, resident GTT bytes)` of an fdinfo body, when it is a DRM client.
+fn parse_gtt_fdinfo(body: &str) -> Option<(u64, u64)> {
+    Some((fdinfo_value(body, "drm-client-id:")?, fdinfo_value(body, "drm-resident-gtt:")?))
+}
+
+/// Numeric fdinfo field, scaled by its optional unit (DRM picks the unit per value).
+fn fdinfo_value(body: &str, key: &str) -> Option<u64> {
+    let mut parts = body.lines().find_map(|l| l.strip_prefix(key))?.split_whitespace();
+    let value: u64 = parts.next()?.parse().ok()?;
+    let scale = match parts.next() {
+        Some("KiB") => 1024,
+        Some("MiB") => 1024 * 1024,
+        Some("GiB") => 1024 * 1024 * 1024,
+        _ => 1,
+    };
+    Some(value * scale)
 }
 
 fn uptime_secs() -> Option<f64> {
@@ -299,6 +360,41 @@ mod tests {
     fn status_bytes_sum_rss_and_swap() {
         let body = "Name:\tWebKitWebProces\nVmRSS:\t   100 kB\nVmSwap:\t  2400 kB\n";
         assert_eq!(parse_status_bytes(body), 2500 * 1024);
+    }
+
+    #[test]
+    fn gtt_is_read_from_drm_fdinfo_with_its_unit() {
+        let kib = "pos:\t0\ndrm-client-id:\t101\ndrm-total-gtt:\t53284 KiB\ndrm-resident-gtt:\t2159064 KiB\n";
+        assert_eq!(parse_gtt_fdinfo(kib), Some((101, 2_159_064 * 1024)));
+        let mib = "drm-client-id:\t7\ndrm-resident-gtt:\t12 MiB\n";
+        assert_eq!(parse_gtt_fdinfo(mib), Some((7, 12 * 1024 * 1024)));
+        assert_eq!(parse_gtt_fdinfo("pos:\t0\nflags:\t02\n"), None);
+    }
+
+    #[test]
+    fn visible_service_recycles_only_when_huge_and_unfocused() {
+        let state = AppState::default();
+        let t0 = Instant::now();
+        state.web_pids.lock().unwrap().insert("svc-wa".into(), 1);
+        *state.active_view.lock().unwrap() = Some("svc-wa".into());
+        let huge = [proc(1, 0.0, 4 * GIB)];
+        let later = t0 + BLUR_BEFORE_VISIBLE_RECYCLE;
+        assert_eq!(pick_bytes(&state, &huge, later), None, "focused window");
+        *state.window_blurred_at.lock().unwrap() = Some(t0);
+        let soon = later - Duration::from_secs(1);
+        assert_eq!(pick_bytes(&state, &huge, soon), None, "blurred too recently");
+        assert_eq!(pick_bytes(&state, &huge, later), Some(("svc-wa".into(), 4 * GIB)));
+        let small = [proc(1, 0.0, 2 * GIB)];
+        assert_eq!(pick_bytes(&state, &small, later), None, "under the visible limit");
+    }
+
+    #[test]
+    fn regaining_focus_clears_the_blur_mark() {
+        let state = AppState::default();
+        note_window_focus(&state, false);
+        assert!(state.window_blurred_at.lock().unwrap().is_some());
+        note_window_focus(&state, true);
+        assert!(state.window_blurred_at.lock().unwrap().is_none());
     }
 
     #[test]

@@ -46,6 +46,8 @@ pub struct AppState {
     pub recycled_at:   Mutex<HashMap<String, std::time::Instant>>,
     /// Unattributed over-limit PIDs already logged by memguard.
     pub reported_pids: Mutex<HashSet<u32>>,
+    /// When the main window lost focus; `None` while focused (see `memguard`).
+    pub window_blurred_at: Mutex<Option<std::time::Instant>>,
 }
 
 // ── Config commands ──────────────────────────────────────────────

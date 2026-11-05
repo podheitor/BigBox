@@ -76,6 +76,9 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Test memory guard
+        run: cargo test -p bigbox-shell --lib memguard
+
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2"
 

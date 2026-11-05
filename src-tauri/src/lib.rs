@@ -147,6 +147,10 @@ pub fn run() {
                 let window = app.get_window("main").ok_or("main window missing")?;
                 let app_h = app.handle().clone();
                 window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::Focused(focused) = event {
+                        let state: tauri::State<'_, commands::AppState> = app_h.state();
+                        commands::memguard::note_window_focus(&state, *focused);
+                    }
                     let track = matches!(
                         event,
                         tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_)
