@@ -149,7 +149,7 @@ pub fn run() {
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::Focused(focused) = event {
                         let state: tauri::State<'_, commands::AppState> = app_h.state();
-                        commands::memguard::note_window_focus(&state, *focused);
+                        commands::note_window_focus(&state, *focused);
                     }
                     let track = matches!(
                         event,
