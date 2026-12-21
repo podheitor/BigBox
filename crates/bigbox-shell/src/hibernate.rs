@@ -42,6 +42,35 @@ pub fn apply_lean_cache_model(wv: &tauri::Webview) {
 #[cfg(not(target_os = "linux"))]
 pub fn apply_lean_cache_model(_wv: &tauri::Webview) {}
 
+/// GPU compositing for a service webview: on while it is shown, off while it
+/// is hidden. A hidden WebKit view keeps its accelerated-compositing layers
+/// alive, which on AMD pins hundreds of MB of GTT per service; the `Never`
+/// policy releases them and `Always` brings them back on show. Skipped when
+/// `WEBKIT_DISABLE_COMPOSITING_MODE` already forces software compositing
+/// (the NVIDIA path in main.rs).
+#[cfg(target_os = "linux")]
+pub fn set_gpu_compositing(wv: &tauri::Webview, on: bool) {
+    if std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_some() {
+        return;
+    }
+    let _ = wv.with_webview(move |platform_wv| {
+        use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt, WebViewExt};
+        let policy = if on {
+            HardwareAccelerationPolicy::Always
+        } else {
+            HardwareAccelerationPolicy::Never
+        };
+        if let Some(settings) = platform_wv.inner().settings() {
+            if settings.hardware_acceleration_policy() != policy {
+                settings.set_hardware_acceleration_policy(policy);
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn set_gpu_compositing(_wv: &tauri::Webview, _on: bool) {}
+
 /// Record that `label` was visible until now (called when it gains or loses
 /// the active slot, and at creation for preloaded views).
 pub fn mark_used(state: &AppState, label: &str) {
