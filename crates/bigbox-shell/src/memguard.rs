@@ -13,7 +13,9 @@
 //! children from `/proc`, attributes each new one to the service whose
 //! webview was created or reloaded just before the process started, and
 //! recycles (terminate + reload) a hidden service whose process exceeds
-//! [`PROCESS_LIMIT_BYTES`], at most once per [`RECYCLE_COOLDOWN`]. The visible
+//! [`PROCESS_LIMIT_BYTES`], at most once per [`RECYCLE_COOLDOWN`], or per
+//! [`HUGE_RECYCLE_COOLDOWN`] once past [`HUGE_PROCESS_BYTES`]: a service can
+//! regain several GB within minutes of a reload. The visible
 //! service is left alone unless it passes [`VISIBLE_LIMIT_BYTES`] while the
 //! window has been out of focus for [`BLUR_BEFORE_VISIBLE_RECYCLE`], so a view
 //! left open for days cannot leak forever. A process WebKit spawns later on
@@ -43,6 +45,13 @@ const BLUR_BEFORE_VISIBLE_RECYCLE: Duration = Duration::from_secs(10 * 60);
 
 /// Minimum time between two recycles of the same service.
 const RECYCLE_COOLDOWN: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Well above any freshly loaded service: past this size the process regrew
+/// since its last recycle, and waiting [`RECYCLE_COOLDOWN`] starves the host.
+const HUGE_PROCESS_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Minimum time between two recycles of a service past [`HUGE_PROCESS_BYTES`].
+const HUGE_RECYCLE_COOLDOWN: Duration = Duration::from_secs(30 * 60);
 
 /// A service must have been hidden at least this long before a recycle.
 const IDLE_BEFORE_RECYCLE: Duration = Duration::from_secs(5 * 60);
@@ -108,6 +117,12 @@ fn sweep_leaking_services(app: &AppHandle) {
         return;
     };
     let Some(wv) = app.get_webview(&label) else { return };
+    if crate::hibernate::may_be_playing_audio(&wv) {
+        eprintln!("[memguard] {label} is playing audio (call or media); recycle postponed");
+        // Start the cooldown anyway, so the next sweep can pick another service.
+        state.recycled_at.lock().unwrap().insert(label, now);
+        return;
+    }
     eprintln!(
         "[memguard] recycling {label}: web process at {} MB, {} h old",
         proc.bytes / (1024 * 1024),
@@ -216,13 +231,13 @@ fn pick_recycle_target(
     let recycled_at = state.recycled_at.lock().unwrap();
     let pids = state.web_pids.lock().unwrap();
     let idle_for = |l: &str| last_used.get(l).map_or(Duration::MAX, |t| now.duration_since(*t));
-    let cooled = |l: &str| {
-        recycled_at.get(l).is_none_or(|t| now.duration_since(*t) >= RECYCLE_COOLDOWN)
+    let cooled = |l: &str, bytes: u64| {
+        recycled_at.get(l).is_none_or(|t| now.duration_since(*t) >= cooldown_for(bytes))
     };
     pids.iter()
         .filter(|(l, _)| !hibernated.contains(*l))
-        .filter(|(l, _)| cooled(l))
         .filter_map(|(l, pid)| procs.iter().find(|p| p.pid == *pid).map(|p| (l.clone(), p.clone())))
+        .filter(|(l, p)| cooled(l, p.bytes))
         .filter(|(l, p)| {
             if active.as_deref() == Some(l.as_str()) {
                 visible_needs_recycle(p, blurred)
@@ -231,6 +246,15 @@ fn pick_recycle_target(
             }
         })
         .max_by_key(|(_, p)| p.bytes)
+}
+
+/// Cooldown that applies to a process of `bytes`.
+fn cooldown_for(bytes: u64) -> Duration {
+    if bytes > HUGE_PROCESS_BYTES {
+        HUGE_RECYCLE_COOLDOWN
+    } else {
+        RECYCLE_COOLDOWN
+    }
 }
 
 /// Over the limit and hidden a few minutes, or simply old and hidden a while:
@@ -447,6 +471,22 @@ mod tests {
         assert_eq!(pick_bytes(&state, &procs, soon), None);
         let later = t0 + RECYCLE_COOLDOWN;
         assert_eq!(pick_bytes(&state, &procs, later), Some(("svc-gmail".into(), 2 * GIB)));
+    }
+
+    #[test]
+    fn huge_service_only_waits_for_the_short_cooldown() {
+        let state = AppState::default();
+        let t0 = Instant::now();
+        state.web_pids.lock().unwrap().insert("svc-wa".into(), 1);
+        hidden_since(&state, "svc-wa", t0);
+        state.recycled_at.lock().unwrap().insert("svc-wa".into(), t0);
+        let later = t0 + HUGE_RECYCLE_COOLDOWN;
+        let soon = later - Duration::from_secs(1);
+        let huge = [proc(1, 0.0, 4 * GIB)];
+        assert_eq!(pick_bytes(&state, &huge, soon), None);
+        assert_eq!(pick_bytes(&state, &huge, later), Some(("svc-wa".into(), 4 * GIB)));
+        let over_limit_only = [proc(1, 0.0, PROCESS_LIMIT_BYTES + 1)];
+        assert_eq!(pick_bytes(&state, &over_limit_only, later), None, "long cooldown");
     }
 
     #[test]

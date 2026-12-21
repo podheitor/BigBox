@@ -162,6 +162,23 @@ pub(crate) fn terminate_web_process(wv: &tauri::Webview) -> bool {
     .is_ok()
 }
 
+/// Whether the webview plays audio right now (a call, media). Asks the GTK
+/// main thread; a missing answer counts as yes, so a call is never cut.
+#[cfg(target_os = "linux")]
+pub(crate) fn may_be_playing_audio(wv: &tauri::Webview) -> bool {
+    let (answer, playing) = std::sync::mpsc::channel();
+    let asked = wv.with_webview(move |platform_wv| {
+        use webkit2gtk::WebViewExt;
+        let _ = answer.send(platform_wv.inner().is_playing_audio());
+    });
+    asked.is_err() || playing.recv_timeout(Duration::from_secs(5)).unwrap_or(true)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn may_be_playing_audio(_wv: &tauri::Webview) -> bool {
+    false
+}
+
 /// WebView2 has no per-view process kill; hibernation is Linux-only.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn terminate_web_process(_wv: &tauri::Webview) -> bool {
