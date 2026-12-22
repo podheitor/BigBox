@@ -19,5 +19,5 @@ bigbox-kdeconnect.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { version = "0.18", features = ["v3_24"] }
-webkit2gtk = { version = "2.0", features = ["v2_8"] }
+webkit2gtk = "2.0"
 zbus = { version = "5", default-features = false, features = ["tokio"] }

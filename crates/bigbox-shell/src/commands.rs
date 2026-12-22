@@ -924,9 +924,6 @@ pub fn open_service(
         for lbl in created.iter() {
             if let Some(wv) = app.get_webview(lbl) {
                 let _ = wv.hide();
-                if *lbl != label {
-                    crate::hibernate::set_gpu_compositing(&wv, false);
-                }
             }
         }
     }
@@ -945,7 +942,6 @@ pub fn open_service(
     // Linux/other: show the in-window webview and bound it to the content area.
     #[cfg(not(target_os = "windows"))]
     if let Some(wv) = app.get_webview(&label) {
-        crate::hibernate::set_gpu_compositing(&wv, true);
         wv.show().map_err(|e| e.to_string())?;
         apply_svc_bounds(&app, &wv);
     }
@@ -1004,12 +1000,8 @@ pub fn preload_service(
         user_agent.as_deref(),
     )?;
 
-    let is_active = state.active_view.lock().unwrap().as_deref() == Some(label.as_str());
     if let Some(wv) = app.get_webview(&label) {
         let _ = wv.hide();
-        if !is_active {
-            crate::hibernate::set_gpu_compositing(&wv, false);
-        }
         apply_svc_bounds(&app, &wv);
     }
 

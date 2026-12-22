@@ -117,8 +117,8 @@ fn sweep_leaking_services(app: &AppHandle) {
         return;
     };
     let Some(wv) = app.get_webview(&label) else { return };
-    if crate::hibernate::may_be_playing_audio(&wv) {
-        eprintln!("[memguard] {label} is playing audio (call or media); recycle postponed");
+    if has_live_audio(proc.pid) {
+        eprintln!("[memguard] {label} has a live audio stream; recycle postponed");
         // Start the cooldown anyway, so the next sweep can pick another service.
         state.recycled_at.lock().unwrap().insert(label, now);
         return;
@@ -268,6 +268,30 @@ fn needs_recycle(proc: &WebProcess, idle: Duration, uptime: f64) -> bool {
 /// Very large while the user has been away from the window for a while.
 fn visible_needs_recycle(proc: &WebProcess, blurred: Option<Duration>) -> bool {
     proc.bytes > VISIBLE_LIMIT_BYTES && blurred.is_some_and(|b| b >= BLUR_BEFORE_VISIBLE_RECYCLE)
+}
+
+/// Whether `pid` plays or records audio right now (a call, media). WebKit's own
+/// `is_playing_audio` is useless here: it stays true for as long as WhatsApp
+/// keeps an idle AudioContext. The sound server knows a paused (corked) stream.
+/// `timeout` keeps a stuck sound server from blocking the guard; with no answer
+/// the recycle goes ahead, since a leak left alone freezes the whole desktop.
+fn has_live_audio(pid: u32) -> bool {
+    ["sink-inputs", "source-outputs"].iter().any(|kind| {
+        std::process::Command::new("timeout")
+            .args(["5", "pactl", "list", kind])
+            .env("LC_ALL", "C")
+            .output()
+            .is_ok_and(|out| has_uncorked_stream(&String::from_utf8_lossy(&out.stdout), pid))
+    })
+}
+
+/// Whether a `pactl list` body shows a stream of `pid` that is not corked.
+fn has_uncorked_stream(listing: &str, pid: u32) -> bool {
+    let owner = format!("application.process.id = \"{pid}\"");
+    listing.split("\n\n").any(|stream| {
+        stream.lines().any(|l| l.trim() == owner)
+            && stream.lines().any(|l| l.trim() == "Corked: no")
+    })
 }
 
 /// WebKitWebProcess children of `parent`, read from `/proc`.
@@ -487,6 +511,17 @@ mod tests {
         assert_eq!(pick_bytes(&state, &huge, later), Some(("svc-wa".into(), 4 * GIB)));
         let over_limit_only = [proc(1, 0.0, PROCESS_LIMIT_BYTES + 1)];
         assert_eq!(pick_bytes(&state, &over_limit_only, later), None, "long cooldown");
+    }
+
+    #[test]
+    fn only_an_uncorked_stream_of_the_process_counts_as_audio() {
+        let listing = "Sink Input #1\n\tCorked: no\n\tProperties:\n\t\tmedia.name = \"x\"\n\n\
+                       Sink Input #2\n\tCorked: yes\n\t\tapplication.process.id = \"42\"\n\n\
+                       Sink Input #3\n\tCorked: no\n\t\tapplication.process.id = \"77\"\n";
+        assert!(!has_uncorked_stream(listing, 42), "idle WhatsApp context");
+        assert!(has_uncorked_stream(listing, 77), "call in progress");
+        assert!(!has_uncorked_stream(listing, 7), "no partial pid match");
+        assert!(!has_uncorked_stream("", 42));
     }
 
     #[test]
