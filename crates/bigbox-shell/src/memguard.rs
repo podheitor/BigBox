@@ -38,7 +38,7 @@ use crate::commands::AppState;
 pub const PROCESS_LIMIT_BYTES: u64 = 1536 * 1024 * 1024;
 
 /// Size above which even the visible service is recycled, once unfocused.
-pub const VISIBLE_LIMIT_BYTES: u64 = 3 * 1024 * 1024 * 1024;
+pub const VISIBLE_LIMIT_BYTES: u64 = HUGE_PROCESS_BYTES;
 
 /// How long the window must be out of focus before recycling the visible service.
 const BLUR_BEFORE_VISIBLE_RECYCLE: Duration = Duration::from_secs(10 * 60);
@@ -173,8 +173,23 @@ fn adopt_by_session(state: &AppState, procs: &[WebProcess]) {
             continue;
         };
         if let Some(id) = session_id_from_maps(&maps) {
-            bind_pid(&mut state.web_pids.lock().unwrap(), format!("svc-{id}"), proc.pid);
+            adopt_process(&mut state.web_pids.lock().unwrap(), format!("svc-{id}"), proc, procs);
         }
+    }
+}
+
+/// Bind `label` to `proc` unless a larger live process already owns it. WebKit
+/// keeps the small process a service left behind on a process swap, and it maps
+/// the same session, so the last hit must not win over the real one.
+fn adopt_process(
+    pids: &mut std::collections::HashMap<String, u32>,
+    label: String,
+    proc: &WebProcess,
+    procs: &[WebProcess],
+) {
+    let owner = pids.get(&label).and_then(|pid| procs.iter().find(|p| p.pid == *pid));
+    if owner.is_none_or(|o| o.bytes < proc.bytes) {
+        bind_pid(pids, label, proc.pid);
     }
 }
 
@@ -545,6 +560,21 @@ mod tests {
         let procs = [proc(1, 0.0, 3 * GIB), proc(2, 0.0, 2 * GIB), proc(3, 0.0, GIB / 2)];
         let later = t0 + IDLE_BEFORE_RECYCLE + Duration::from_secs(1);
         assert_eq!(pick_bytes(&state, &procs, later), None);
+    }
+
+    #[test]
+    fn leftover_small_process_does_not_steal_the_service() {
+        let label = || "svc-whatsapp".to_string();
+        let procs = [proc(1, 0.0, GIB / 10), proc(2, 50.0, 3 * GIB)];
+        let mut pids = std::collections::HashMap::from([(label(), 2)]);
+        adopt_process(&mut pids, label(), &procs[0], &procs);
+        assert_eq!(pids.get("svc-whatsapp"), Some(&2), "leftover is ignored");
+        pids.insert(label(), 1);
+        adopt_process(&mut pids, label(), &procs[1], &procs);
+        assert_eq!(pids.get("svc-whatsapp"), Some(&2), "real process takes over");
+        pids.insert(label(), 99);
+        adopt_process(&mut pids, label(), &procs[0], &procs);
+        assert_eq!(pids.get("svc-whatsapp"), Some(&1), "a dead owner is replaced");
     }
 
     #[test]
