@@ -77,7 +77,7 @@ BigBox uses your system's native WebView engine instead of bundling an entire Ch
 Download the `.deb` package from [Releases](https://github.com/podheitor/BigBox/releases):
 
 ```bash
-sudo dpkg -i bigbox_0.1.0_amd64.deb
+sudo dpkg -i BigBox_1.0.19_amd64_ubuntu24.04.deb
 ```
 
 **Build from source:**
@@ -105,7 +105,7 @@ cargo tauri build
 Download the `.pkg.tar.zst` package from [Releases](https://github.com/podheitor/BigBox/releases):
 
 ```bash
-sudo pacman -U bigbox-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U bigbox-1.0.19-1-x86_64.pkg.tar.zst
 ```
 
 **Build from source (AUR-style):**

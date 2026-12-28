@@ -1,11 +1,11 @@
 # Maintainer: Heitor Faria <heitorfaria@gmail.com>
 pkgname=bigbox
-pkgver=0.1.1
+pkgver=1.0.19
 pkgrel=1
 pkgdesc="All your messaging apps in one blazing-fast window. Lightweight Rambox alternative built with Tauri v2 + Rust."
 arch=('x86_64')
 url="https://github.com/podheitor/BigBox"
-license=('GPL-3.0-or-later')
+license=('AGPL-3.0-or-later')
 # 2.52.x leaks GPU memory: https://bugs.webkit.org/show_bug.cgi?id=329400
 depends=('webkit2gtk-4.1>=2.54.2' 'gtk3' 'libayatana-appindicator'
          'gst-plugins-base' 'gst-plugins-good' 'gst-plugins-bad' 'gst-libav' 'xdg-utils')
@@ -19,7 +19,7 @@ build() {
     cd "BigBox-${pkgver}"
     export CARGO_HOME="${srcdir}/cargo-home"
     cargo install tauri-cli --version "^2" --root "${srcdir}/tools"
-    PATH="${srcdir}/tools/bin:${PATH}" cargo tauri build --bundles none
+    PATH="${srcdir}/tools/bin:${PATH}" cargo tauri build --no-bundle
 }
 
 package() {

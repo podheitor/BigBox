@@ -1101,7 +1101,7 @@ fn setup_webview_permissions(wv: &tauri::Webview) {
             if is_login_url(&url) {
                 wv.load_uri(&url);
             } else if url.starts_with("http://") || url.starts_with("https://") {
-                let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+                let _ = open_in_system_browser(&url);
             }
             decision.ignore();
             true
@@ -1118,7 +1118,7 @@ fn setup_webview_permissions(wv: &tauri::Webview) {
             if is_login_url(&url) {
                 wv.load_uri(&url);
             } else if url.starts_with("http://") || url.starts_with("https://") {
-                let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+                let _ = open_in_system_browser(&url);
             }
             None
         });
@@ -1870,10 +1870,16 @@ pub fn open_url(url: String) -> Result<(), String> {
         return Err("Only http/https URLs are allowed".into());
     }
 
-    std::process::Command::new("xdg-open")
-        .arg(&url)
-        .spawn()
-        .map_err(|e| format!("Failed to open URL: {e}"))?;
+    open_in_system_browser(&url).map_err(|e| format!("Failed to open URL: {e}"))
+}
+
+/// Run `xdg-open` and reap it: an unwaited child stays as a zombie process for
+/// as long as BigBox runs, one per link opened.
+fn open_in_system_browser(url: &str) -> std::io::Result<()> {
+    let mut child = std::process::Command::new("xdg-open").arg(url).spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
     Ok(())
 }
 
