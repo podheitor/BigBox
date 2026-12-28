@@ -117,13 +117,13 @@ jobs:
         run: |
           git config --global --add safe.directory "$PWD"
           . ./PKGBUILD
-          useradd -m builder
-          install -d -o builder /home/builder/pkg
-          git archive --prefix="BigBox-$pkgver/" -o "/home/builder/pkg/bigbox-$pkgver.tar.gz" HEAD
-          install -o builder PKGBUILD /home/builder/pkg/
-          chown -R builder /home/builder/pkg
-          su builder -c 'cd ~/pkg && PKGEXT=.pkg.tar.zst makepkg --noconfirm'
-          mkdir dist && cp /home/builder/pkg/bigbox-"$pkgver"-*.pkg.tar.zst dist/
+          useradd -m bbpkg
+          install -d -o bbpkg /home/bbpkg/pkg
+          git archive --prefix="BigBox-$pkgver/" -o "/home/bbpkg/pkg/bigbox-$pkgver.tar.gz" HEAD
+          install -o bbpkg PKGBUILD /home/bbpkg/pkg/
+          chown -R bbpkg /home/bbpkg/pkg
+          su bbpkg -c 'cd ~/pkg && PKGEXT=.pkg.tar.zst makepkg --noconfirm'
+          mkdir dist && cp /home/bbpkg/pkg/bigbox-"$pkgver"-*.pkg.tar.zst dist/
           pacman -Up --print-format '%n %v' dist/bigbox-"$pkgver"-*.pkg.tar.zst
 
       - name: Upload Arch package
