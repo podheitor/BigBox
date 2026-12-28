@@ -6,7 +6,8 @@ pkgdesc="All your messaging apps in one blazing-fast window. Lightweight Rambox 
 arch=('x86_64')
 url="https://github.com/podheitor/BigBox"
 license=('GPL-3.0-or-later')
-depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator'
+# 2.52.x leaks GPU memory: https://bugs.webkit.org/show_bug.cgi?id=329400
+depends=('webkit2gtk-4.1>=2.54.2' 'gtk3' 'libayatana-appindicator'
          'gst-plugins-base' 'gst-plugins-good' 'gst-plugins-bad' 'gst-libav' 'xdg-utils')
 makedepends=('rust' 'cargo')
 provides=('bigbox')

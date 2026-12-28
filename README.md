@@ -97,6 +97,11 @@ cargo tauri build
 
 ### Arch Linux / BigLinux / Manjaro
 
+> **WebKitGTK 2.52.x leaks GPU memory** ([bug 329400](https://bugs.webkit.org/show_bug.cgi?id=329400)):
+> chat services reach several GB within an hour. Upgrade `webkit2gtk-4.1` to 2.54.2 or newer. If you
+> cannot upgrade the system yet, `scripts/fetch-private-webkit.sh` downloads a newer copy for BigBox
+> alone (no root) and `scripts/bigbox-launch.sh` starts the app with it, until the system catches up.
+
 Download the `.pkg.tar.zst` package from [Releases](https://github.com/podheitor/BigBox/releases):
 
 ```bash
