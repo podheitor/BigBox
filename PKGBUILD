@@ -12,6 +12,8 @@ depends=('webkit2gtk-4.1>=2.54.2' 'gtk3' 'libayatana-appindicator'
 makedepends=('rust' 'cargo')
 provides=('bigbox')
 conflicts=('bigbox')
+# ring's C objects do not link with makepkg's default LTO flags
+options=('!lto' '!debug')
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/podheitor/BigBox/archive/refs/tags/v${pkgver}.tar.gz")
 sha256sums=('SKIP')
 
