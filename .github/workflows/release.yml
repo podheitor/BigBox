@@ -104,7 +104,7 @@ jobs:
     steps:
       - name: Install system dependencies
         run: |
-          pacman-mirrors --api --set-branch stable --protocol https --geoip
+          pacman-mirrors --api --set-branch stable --protocol https
           pacman -Syyu --noconfirm --needed base-devel git rust webkit2gtk-4.1 gtk3 \
             libayatana-appindicator librsvg xdg-utils \
             gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav
